@@ -20,11 +20,20 @@ type StorageInterface interface {
 }
 
 type Storage struct {
-	redis             *redis.Client
-	year              int
-	lessonTypes       map[int]scoreApi.LessonType
-	scoreRatingLoader ScoreRatingLoaderInterface
+	redis                      *redis.Client
+	year                       int
+	lessonTypes                map[int]scoreApi.LessonType
+	scoreRatingLoader          ScoreRatingLoaderInterface
+	generalDataRetryInterval   time.Duration
+	generalDataRefreshInterval time.Duration
 }
+
+// GeneralDataRetryInterval - how often to re-read general data (current year, lesson types) while it is not in Redis yet.
+// On a fresh Redis, storage-writer stores it a few seconds after start, so retry quickly.
+const GeneralDataRetryInterval = time.Second * 2
+
+// GeneralDataRefreshInterval - how often to re-read general data once it is loaded.
+const GeneralDataRefreshInterval = time.Hour * 12
 
 const IsAbsentScoreValue = float32(-999999)
 const DisciplineAmountThresholdForSemesterSwitch = 2
@@ -360,10 +369,14 @@ func (storage *Storage) periodicallyUpdateGeneralData(ctx context.Context) {
 			storage.lessonTypes = makeLessonTypesMap(&lessonTypes)
 		}
 
+		interval := storage.generalDataRefreshInterval
 		if storage.year == 0 || len(storage.lessonTypes) == 0 {
-			time.Sleep(time.Minute)
-		} else {
-			time.Sleep(time.Hour * 12)
+			interval = storage.generalDataRetryInterval
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(interval):
 		}
 	}
 }
@@ -383,6 +396,8 @@ func NewStorage(redis *redis.Client, ctx context.Context) *Storage {
 		scoreRatingLoader: &ScoreRatingLoader{
 			redis: redis,
 		},
+		generalDataRetryInterval:   GeneralDataRetryInterval,
+		generalDataRefreshInterval: GeneralDataRefreshInterval,
 	}
 
 	go storage.periodicallyUpdateGeneralData(ctx)

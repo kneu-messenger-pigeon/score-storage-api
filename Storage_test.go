@@ -57,6 +57,56 @@ func TestNewStorage(t *testing.T) {
 		assert.NoError(t, redisMock.ExpectationsWereMet())
 	})
 
+	t.Run("testPeriodicallyUpdateGeneralDataRun_RetryUntilRedisFilled", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*200)
+		defer cancel()
+
+		expectedYear := 2025
+		expectedLessonTypes := map[int]scoreApi.LessonType{
+			1: {
+				Id:        1,
+				ShortName: "Тст",
+				LongName:  "Тест",
+			},
+		}
+
+		redisClient, redisMock := redismock.NewClientMock()
+		redisMock.MatchExpectationsInOrder(true)
+
+		// first read: storage-writer has not written general data yet
+		redisMock.ExpectGet("currentYear").RedisNil()
+		redisMock.ExpectGet("lessonTypes").RedisNil()
+		// retry: data is in place
+		redisMock.ExpectGet("currentYear").SetVal(strconv.Itoa(expectedYear))
+		redisMock.ExpectGet("lessonTypes").SetVal(`[{"id":1,"shortName":"Тст","longName":"Тест"}]`)
+
+		storage := &Storage{
+			redis:                      redisClient,
+			generalDataRetryInterval:   time.Millisecond * 10,
+			generalDataRefreshInterval: time.Hour,
+		}
+
+		startedAt := time.Now()
+		// returns when ctx is done; no further reads are expected since data is loaded (refresh interval is 1 hour)
+		storage.periodicallyUpdateGeneralData(ctx)
+
+		assert.Less(t, time.Since(startedAt), time.Second, "must stop on context cancel without waiting for the refresh interval")
+		assert.Equal(t, expectedYear, storage.year)
+		assert.Equal(t, expectedLessonTypes, storage.lessonTypes)
+		assert.NoError(t, redisMock.ExpectationsWereMet())
+	})
+
+	t.Run("testIntervals", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // canceled context: the update loop exits without touching redis
+
+		redisClient, _ := redismock.NewClientMock()
+		storage := NewStorage(redisClient, ctx)
+
+		assert.Equal(t, GeneralDataRetryInterval, storage.generalDataRetryInterval)
+		assert.Equal(t, GeneralDataRefreshInterval, storage.generalDataRefreshInterval)
+		assert.Less(t, storage.generalDataRetryInterval, time.Minute, "retry must be short: data appears in redis right after start")
+	})
 }
 
 func TestStorageGetDisciplineScoreResultsByStudentId(t *testing.T) {
